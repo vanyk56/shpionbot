@@ -38,7 +38,13 @@ class Bot:
 
     def load(self, chat):
         row = self.db.execute("SELECT data FROM games WHERE chat=?", (chat,)).fetchone()
-        return Game(**json.loads(row[0])) if row else None
+        if not row:
+            return None
+        data = json.loads(row[0])
+        old_spy = data.pop("spy", -1)
+        if old_spy >= 0:
+            data.setdefault("spies", [old_spy])
+        return Game(**data)
 
     def save(self, chat, g):
         with self.db:
@@ -173,12 +179,14 @@ class Bot:
         g.last_input = mid
         if cmd == "/resume":
             g.screen = 0
-        elif g.stage in {"count", "names", "custom"}:
+        elif g.stage in {"count", "names", "edit", "custom"}:
             try:
                 if g.stage == "count":
                     if not re.fullmatch(r"[0-9]{1,2}", text):
                         raise ValueError("Введи число от 3 до 20.")
                     g.set_count(int(text))
+                elif g.stage == "edit":
+                    g.rename(text)
                 elif g.stage == "names":
                     g.add_names(text)
                 else:
@@ -208,8 +216,8 @@ class Bot:
         if act not in allowed:
             await answer("Открой текущую карточку.")
             return
-        if act == "answer":
-            await answer(f"🕵️ Шпион — {g.names[g.spy]}.\n🔑 Слово — {g.word}.", True)
+        if act.startswith("answer"):
+            await answer(g.answer_pages()[int(act[6:] or 0)], True)
             return
         if act == "show":
             await answer(g.role(), True)
@@ -218,7 +226,21 @@ class Bot:
             await answer()
             if act.startswith("n") and act[1:].isdigit():
                 g.set_count(int(act[1:]))
-            elif act in ("custom", "topics"):
+            elif act == "back":
+                self.stop_job(chat)
+                g.back()
+            elif act == "continue":
+                g.go("topics" if len(g.names) == g.count else "names")
+            elif act.startswith("edit"):
+                g.edit_index = int(act[4:])
+                g.go("edit")
+            elif act.startswith("spy"):
+                g.spy_count = int(act[3:])
+                g.go("topics")
+            elif act == "resetdeal":
+                g.word, g.spies, g.turn = "", [], 0
+                g.go("topics")
+            elif act in ("custom", "topics", "spies", "roster"):
                 g.go(act)
             elif act == "retry" or (act.startswith("t") and act[1:].isdigit()):
                 if act != "retry":
@@ -230,9 +252,11 @@ class Bot:
             elif act == "finish":
                 g.go("result")
             elif act == "again":
-                g.word, g.spy, g.turn = "", -1, 0
+                g.word, g.spies, g.turn = "", [], 0
                 g.go("topics")
             elif act == "new":
+                g.go("newconfirm")
+            elif act == "clear":
                 g = Game(screen=g.screen, last_input=g.last_input)
         self.save(chat, g)
         await self.draw(chat, g)

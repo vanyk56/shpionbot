@@ -83,7 +83,7 @@ class RoundTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.game.stage, "talk")
         await self.press("finish")
         await self.press("answer")
-        self.assertIn(self.game.names[self.game.spy], self.calls[-1][1]["text"])
+        self.assertIn(self.game.names[self.game.spies[0]], self.calls[-1][1]["text"])
         self.assertIn(self.word, self.calls[-1][1]["text"])
         for m, data in self.calls:
             if m in {"sendMessage", "editMessageText"}:
@@ -126,6 +126,52 @@ class RoundTest(unittest.IsolatedAsyncioTestCase):
         self.bot.save(123, game)
         await self.say("/resume")
         self.assertEqual(self.game.stage, "retry")
+
+    async def test_back_rename_and_spy_count(self):
+        await self.say("/start")
+        await self.press("n5")
+        await self.say("Аня, Боб, Ваня")
+        await self.press("back")
+        await self.press("edit1")
+        await self.press("back")
+        await self.press("edit1")
+        await self.say("Ваня")  # Duplicate keeps the editor open.
+        self.assertEqual(self.game.stage, "edit")
+        await self.say("Миша")
+        await self.press("continue")
+        await self.say("Лёша, Ира")
+        await self.press("spies")
+        await self.press("spy2")
+        await self.press("custom")
+        await self.press("back")
+        self.assertEqual(self.game.names, ["Аня", "Миша", "Ваня", "Лёша", "Ира"])
+        await self.press("t1")
+        await self.bot.jobs[123]
+        self.assertEqual(len(set(self.game.spies)), 2)
+        await self.press("show")
+        await self.press("next")
+        await self.press("back")
+        self.assertEqual(self.game.stage, "restart")
+        await self.press("back")
+        self.assertEqual(self.game.turn, 1)
+        await self.press("back")
+        await self.press("resetdeal")
+        self.assertEqual(self.game.stage, "topics")
+        self.assertEqual(self.game.spies, [])
+
+    async def test_old_game_and_large_answer(self):
+        await self.setup_round()
+        raw = json.loads(self.db.execute("SELECT data FROM games").fetchone()[0])
+        del raw["spies"], raw["spy_count"]
+        raw.update(spy=1, stage="handoff", word="Кино", turn=1)
+        self.db.execute("UPDATE games SET data=?", (json.dumps(raw),))
+        self.assertIn("Ты шпион", self.game.role())
+        game = self.game
+        game.names = [str(i) + "😀"*28 for i in range(20)]
+        game.spies = list(range(19))
+        pages = game.answer_pages()
+        self.assertTrue(all(len(p.encode("utf-16-le")) <= 400 for p in pages))
+        self.assertTrue(all(game.names[i] in "\n".join(pages) for i in game.spies))
 
     async def test_player_limits(self):
         await self.say("/start")

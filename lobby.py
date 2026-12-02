@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 import httpx
 
-from game import TOPICS, clean, nonce
+from game import TOPICS, choose_spies, clean, nonce, spy_limit
 
 ROOT = Path(__file__).resolve().parent
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -60,14 +60,23 @@ class Rooms:
 
     def get(self, code):
         row = self.db.execute("SELECT data FROM rooms WHERE code=?", (code,)).fetchone()
-        return json.loads(row[0]) if row else None
+        if not row:
+            return None
+        r = json.loads(row[0])
+        legacy = r.pop("spy", "")
+        r.setdefault("spies", [legacy] if legacy else [])
+        r.setdefault("spy_count", 1)
+        r["votes"] = {uid: [v] if isinstance(v, str) else v for uid, v in r["votes"].items()}
+        return r
 
     def seat(self, uid):
         row = self.db.execute("SELECT code FROM seats WHERE uid=?", (uid,)).fetchone()
         return row[0] if row else None
 
     def reset(self, r):
-        r.update(phase="waiting", token=nonce(), word="", spy="", votes={})
+        r.pop("spy", None)
+        r.setdefault("spy_count", 1)
+        r.update(phase="waiting", token=nonce(), word="", spies=[], votes={})
 
     def view(self, uid, code, r):
         if not r:
@@ -75,16 +84,23 @@ class Rooms:
         data = {"code": code, "host": r["host"] == uid, "phase": r["phase"], "topic": r["topic"],
                 "members": [{"id": i, "name": name, "leader": i == r["host"], "me": i == uid}
                             for i, name in r["members"].items()],
+                "spyCount": r["spy_count"], "maxSpies": spy_limit(len(r["members"])),
                 "round": r["round"], "token": r["token"], "voted": uid in r["votes"],
                 "votes": len(r["votes"]), "invite": f"https://t.me/{self.username}?start=room_{code}"}
         if r["phase"] == "result":
-            counts = {i: list(r["votes"].values()).count(i) for i in r["members"]}
-            highest = max(counts.values())
-            winners = [i for i, n in counts.items() if n == highest]
-            data["result"] = {"word": r["word"], "spy": r["members"][r["spy"]], "spyId": r["spy"],
-                              "outcome": ("Голоса разделились" if len(winners) > 1 else
-                                          "Шпиона раскрыли!" if winners[0] == r["spy"] else "Шпион ускользнул!"),
-                              "counts": counts}
+            counts = {i: sum(i in ballot for ballot in r["votes"].values()) for i in r["members"]}
+            ranked = sorted(counts, key=counts.get, reverse=True)
+            k = r["spy_count"]
+            found = set(ranked[:k]) == set(r["spies"])
+            tied = counts[ranked[k-1]] == counts[ranked[k]]
+            outcome = "Шпионов раскрыли!" if k > 1 else "Шпиона раскрыли!"
+            if tied:
+                outcome = "Голоса разделились"
+            elif not found:
+                outcome = "Шпионы ускользнули!" if k > 1 else "Шпион ускользнул!"
+            data["result"] = {"word": r["word"], "spyIds": r["spies"], "outcome": outcome, "counts": counts}
+            if k == 1:
+                data["result"].update(spyId=r["spies"][0], spy=r["members"][r["spies"][0]])
         return {"room": data, "topics": TOPICS}
 
     def lobby(self, uid, name, action, body):
@@ -127,13 +143,14 @@ class Rooms:
         if r["token"] != body.get("token"):
             raise Problem("Экран устарел. Обновляем лобби.")
         phase = r["phase"]
-        if action in ("topic", "start", "voting", "again") and r["host"] != uid:
+        if action in ("topic", "start", "voting", "again", "spies", "rewind") and r["host"] != uid:
             raise Problem("Это может сделать только ведущий.", 403)
         if action == "leave":
             del r["members"][uid]
             with self.db:
                 self.db.execute("DELETE FROM seats WHERE uid=?", (uid,))
                 if r["members"]:
+                    r["spy_count"] = min(r["spy_count"], spy_limit(len(r["members"])))
                     if uid == r["host"]:
                         r["host"] = next(iter(r["members"]))
                     if phase != "waiting":
@@ -150,6 +167,26 @@ class Rooms:
                 r["topic"] = clean(topic, 80)
             except ValueError as e:
                 raise Problem(str(e), 400) from None
+        elif action == "rename" and phase == "waiting":
+            new_name = body.get("name")
+            if not isinstance(new_name, str):
+                raise Problem("Введи имя.", 400)
+            try:
+                r["members"][uid] = clean(new_name, 36)
+            except ValueError as e:
+                raise Problem(str(e), 400) from None
+        elif action == "spies" and phase == "waiting":
+            k = body.get("count")
+            if type(k) is not int or not 1 <= k <= spy_limit(len(r["members"])):
+                raise Problem("Оставь в игре хотя бы одного мирного игрока.", 400)
+            r["spy_count"] = k
+        elif action == "rewind" and phase in {"loading", "playing", "voting", "result"}:
+            if phase == "voting":
+                r.update(phase="playing", votes={}, token=nonce())
+            else:
+                self.reset(r)
+        elif action == "unvote" and phase == "voting":
+            r["votes"].pop(uid, None)
         elif action == "start" and phase == "waiting":
             if len(r["members"]) < 3:
                 raise Problem("Нужно хотя бы три игрока.")
@@ -169,17 +206,19 @@ class Rooms:
             r = self.get(code)
             if not r or r["token"] != version:
                 raise Problem("Состав лобби изменился. Начните новый раунд.")
-            r.update(phase="playing", word=word, spy=secrets.choice(list(r["members"])),
+            r.update(phase="playing", word=word, spies=choose_spies(r["members"], r["spy_count"]),
                      round=r["round"]+1, recent=(r["recent"]+[word])[-12:], token=nonce())
         elif action == "role" and phase == "playing":
-            return {"spy": r["spy"] == uid, "word": None if r["spy"] == uid else r["word"]}
+            return {"spy": uid in r["spies"], "word": None if uid in r["spies"] else r["word"]}
         elif action == "voting" and phase == "playing":
             r.update(phase="voting", token=nonce())
         elif action == "vote" and phase == "voting":
-            target = body.get("target")
-            if not isinstance(target, str) or target == uid or target not in r["members"] or uid in r["votes"]:
-                raise Problem("Выбери другого игрока. Голосовать можно один раз.")
-            r["votes"][uid] = target
+            targets = body.get("targets", [body.get("target")])
+            if (not isinstance(targets, list) or len(targets) != r["spy_count"]
+                    or any(not isinstance(i, str) or i == uid or i not in r["members"] for i in targets)
+                    or len(set(targets)) != len(targets) or uid in r["votes"]):
+                raise Problem("Проверь число подозреваемых. Чтобы изменить голос, сначала отзови его.")
+            r["votes"][uid] = targets
             if len(r["votes"]) == len(r["members"]):
                 r.update(phase="result", token=nonce())
         elif action == "again" and phase == "result":

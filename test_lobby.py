@@ -96,3 +96,47 @@ class Multiplayer(unittest.IsolatedAsyncioTestCase):
         await self.api(1, "start", room, status=503)
         room = (await self.api(1, "state"))["room"]
         self.assertEqual(room["phase"], "waiting")
+
+    async def test_settings_back_and_multiple_spies(self):
+        room = await self.populate()
+        await self.api(4, "join", code=room["code"])
+        await self.api(2, "spies", room, count=2, status=403)
+        await self.api(1, "spies", room, count=4, status=400)
+        await self.api(1, "spies", room, count=2)
+        room = (await self.api(2, "rename", room, name="Ваня"))["room"]
+        self.assertEqual(next(m["name"] for m in room["members"] if m["me"]), "Ваня")
+        room = (await self.api(1, "start", room))["room"]
+        roles = {str(uid): await self.api(uid, "role", room) for uid in range(1, 5)}
+        spies = [uid for uid, role in roles.items() if role["spy"]]
+        self.assertEqual(len(spies), 2)
+        self.assertTrue(all(roles[uid]["word"] is None for uid in spies))
+        room = (await self.api(1, "voting", room))["room"]
+        await self.api(2, "rewind", room, status=403)
+        await self.api(1, "vote", room, targets=["2","2"], status=409)
+        await self.api(1, "vote", room, targets=["2","3"])
+        self.assertFalse((await self.api(1, "unvote", room))["room"]["voted"])
+        room = (await self.api(1, "rewind", room))["room"]
+        self.assertEqual(room["phase"], "playing")
+        room = (await self.api(1, "voting", room))["room"]
+        for uid in roles:
+            targets = [i for i in spies if i != uid]
+            if len(targets) < 2:
+                targets.append(next(i for i in roles if i not in spies))
+            room = (await self.api(int(uid), "vote", room, targets=targets))["room"]
+        self.assertEqual(set(room["result"]["spyIds"]), set(spies))
+        self.assertEqual(room["result"]["outcome"], "Шпионов раскрыли!")
+        room = (await self.api(1, "rewind", room))["room"]
+        self.assertEqual(room["phase"], "waiting")
+        await self.api(4, "leave", room)
+        await self.api(3, "leave", room)
+        self.assertEqual((await self.api(1, "state"))["room"]["spyCount"], 1)
+
+    async def test_old_lobby_votes(self):
+        room = await self.populate()
+        raw = self.rooms.get(room["code"])
+        raw.update(phase="voting", spy="2", word="Верстак", votes={"1":"2", "2":"3"})
+        del raw["spies"], raw["spy_count"]
+        with self.db:
+            self.rooms.save(room["code"], raw)
+        room = (await self.api(3, "vote", room, target="2"))["room"]
+        self.assertEqual(room["result"]["spyIds"], ["2"])
