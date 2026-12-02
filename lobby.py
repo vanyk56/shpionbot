@@ -87,6 +87,8 @@ class Rooms:
                 "spyCount": r["spy_count"], "maxSpies": spy_limit(len(r["members"])),
                 "round": r["round"], "token": r["token"], "voted": uid in r["votes"],
                 "votes": len(r["votes"]), "invite": f"https://t.me/{self.username}?start=room_{code}"}
+        if r["phase"] == "voting":
+            data["myVote"] = r["votes"].get(uid, [])
         if r["phase"] == "result":
             counts = {i: sum(i in ballot for ballot in r["votes"].values()) for i in r["members"]}
             ranked = sorted(counts, key=counts.get, reverse=True)
@@ -214,10 +216,13 @@ class Rooms:
             r.update(phase="voting", token=nonce())
         elif action == "vote" and phase == "voting":
             targets = body.get("targets", [body.get("target")])
+            replacing = body.get("replace") is True
+            if (uid in r["votes"]) != replacing:
+                raise Problem("Голос уже изменился. Обнови выбор.")
             if (not isinstance(targets, list) or len(targets) != r["spy_count"]
                     or any(not isinstance(i, str) or i == uid or i not in r["members"] for i in targets)
-                    or len(set(targets)) != len(targets) or uid in r["votes"]):
-                raise Problem("Проверь число подозреваемых. Чтобы изменить голос, сначала отзови его.")
+                    or len(set(targets)) != len(targets)):
+                raise Problem("Проверь число подозреваемых. Выбирай разных игроков, кроме себя.")
             r["votes"][uid] = targets
             if len(r["votes"]) == len(r["members"]):
                 r.update(phase="result", token=nonce())

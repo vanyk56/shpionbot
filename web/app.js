@@ -7,7 +7,7 @@ let invited = (new URLSearchParams(location.search).get("room") || "").toUpperCa
 let room = null, topics = [], snapshot = "", working = false, polling = false, epoch = 0;
 let draft = null, draftRoom = "", joinDraft = invited;
 
-let panel = "", editedName = "", selected = [], starting = false;
+let panel = "", editedName = "", selected = [], editingVote = false, starting = false;
 
 function el(tag, text, cls) {
   const node = document.createElement(tag);
@@ -60,7 +60,13 @@ function update(data) {
   }
   if (draftRoom !== data.room?.code || data.room?.phase !== "waiting") draft = null;
   draftRoom = data.room?.code || "";
+  const previous = room;
   room = data.room;
+  if (previous?.token !== room?.token) editingVote = false;
+  if (previous?.phase === "voting" && room?.phase === "result") {
+    notice.textContent = "";
+    window.scrollTo(0, 0);
+  }
   topics = data.topics;
   if (room?.code === invited) { invited = ""; history.replaceState(null, "", location.pathname + location.hash); }
   snapshot = stamp;
@@ -94,7 +100,9 @@ async function act(action, extra = {}) {
       if (["topic","spies","rename"].includes(action)) {
         draft = null; panel = ""; snapshot = "";
       }
-      if (action === "vote" || action === "unvote") selected = [];
+      if (action === "vote") {
+        selected = []; editingVote = false; snapshot = "";
+      }
       update(data);
     }
   } catch (e) { notice.textContent = e.message; refresh = true; }
@@ -167,7 +175,10 @@ function back() {
     } else tg.close();
     return;
   }
-  if (room.phase === "voting" && room.voted) {act("unvote"); return;}
+  if (room.phase === "voting" && editingVote) {
+    selected = []; editingVote = false; render(); return;
+  }
+  if (room.phase === "voting" && room.voted) {editVote(); return;}
   if (selected.length) {selected.pop(); render(); return;}
   if (room.host && room.phase !== "waiting") {
     const msg = room.phase === "voting" ? "Вернуться к обсуждению и очистить голоса?" : "Вернуться к настройкам лобби? Текущий раунд завершится.";
@@ -206,29 +217,76 @@ function settingsPanel() {
   }
   footer();
 }
+function editVote() {
+  selected = [...room.myVote];
+  editingVote = true;
+  render();
+}
 function ballot() {
-  if (room.voted) {
-    screen.append(el("p","Голос принят. Его можно отозвать кнопкой «Назад», пока голосование открыто."));
-  } else {
-    screen.append(el("p","Отметь подозреваемых: " + selected.length + " из " + room.spyCount + "."));
-    const choices = room.members.filter(m => !m.me).map(m => {
-      const checked = selected.includes(m.id);
-      const node = btn((checked ? "✓ " : "") + displayName(m), () => {
-        if (checked) selected = selected.filter(id => id !== m.id);
-        else if (selected.length < room.spyCount) selected.push(m.id);
-        render();
-      }, checked ? "candidate" : "secondary candidate");
-      node.setAttribute("aria-pressed", String(checked));
-      node.disabled = !checked && selected.length >= room.spyCount;
-      return node;
-    });
-    const submit = btn("Отправить голос", () => act("vote", {targets:selected}));
-    submit.disabled = selected.length !== room.spyCount;
-    screen.append(box("actions",...choices,submit));
+  const progress = el("progress");
+  progress.max = room.members.length;
+  progress.value = room.votes;
+  progress.setAttribute("aria-label", "Проголосовали");
+  screen.append(box("vote-progress", el("span","Проголосовали"), el("b",room.votes + " / " + progress.max), progress));
+  if (room.voted && !editingVote) {
+    const names = room.members.filter(m => room.myVote.includes(m.id)).map(displayName).join(", ");
+    screen.append(box("brief", el("h2","Голос принят"), el("p","Твой выбор — " + names + "."),
+      el("p","Итоги откроются, когда проголосуют все.")),
+      box("actions", btn("Изменить голос", editVote, "secondary")));
+    return;
   }
-  screen.append(el("p","Проголосовали: " + room.votes + " из " + room.members.length + "."));
+
+  const list = box("vote-choices");
+  list.setAttribute("role","group");
+  list.setAttribute("aria-label","Подозреваемые");
+  const count = el("p");
+  count.setAttribute("role","status");
+  const submit = btn(editingVote ? "Сохранить голос" : "Подтвердить голос",
+    () => act("vote", {targets:selected, replace:editingVote}));
+  const candidates = room.members.filter(m => !m.me).map(m => {
+    const node = btn("", () => {
+      selected = selected.includes(m.id) ? selected.filter(id => id !== m.id) : [...selected, m.id];
+      refreshChoices();
+    }, "secondary vote-choice");
+    node.id = "vote-" + m.id;
+    const mark = el("span","", "vote-mark");
+    mark.setAttribute("aria-hidden","true");
+    node.append(el("span",displayName(m)), mark);
+    list.append(node);
+    return {id:m.id, node, mark};
+  });
+  function refreshChoices() {
+    count.textContent = "Выбрано " + selected.length + " из " + room.spyCount;
+    submit.disabled = selected.length !== room.spyCount;
+    for (const {id,node,mark} of candidates) {
+      const checked = selected.includes(id);
+      node.setAttribute("aria-pressed", String(checked));
+      node.disabled = !checked && selected.length === room.spyCount;
+      mark.textContent = checked ? "✓" : "";
+    }
+  }
+  refreshChoices();
+  screen.append(count,list,box("actions",submit));
+}
+function voteResults() {
+  const ranked = [...room.members].sort((a,b) => room.result.counts[b.id] - room.result.counts[a.id]);
+  const list = el("ul", null, "vote-tally");
+  for (const m of ranked) {
+    const n = room.result.counts[m.id];
+    const meter = el("meter");
+    meter.max = room.votes;
+    meter.value = n;
+    meter.setAttribute("aria-label","Голосов за " + displayName(m));
+    const label = box("tally-name",el("b",displayName(m)));
+    if (room.result.spyIds.includes(m.id)) label.append(el("span","Шпион","pill"));
+    const row = el("li");
+    row.append(label,el("strong",n),meter);
+    list.append(row);
+  }
+  return box("sheet",el("h2","Голоса по игрокам"),list);
 }
 function render() {
+  const focusedVote = document.activeElement?.id.startsWith("vote-") ? document.activeElement.id : "";
   screen.replaceChildren();
   if (!room) {home(); footer(); return;}
   if (panel === "home") {
@@ -259,15 +317,17 @@ function render() {
   } else if (phase === "playing") {
     screen.append(box("brief",el("small","РАУНД " + room.round),el("h2",room.topic),el("p","По очереди дайте ассоциацию к слову. После обсуждения выберите подозреваемых.")),
       box("actions",btn("Открыть мою роль",() => act("role"))));
-    if (room.host) screen.append(box("actions",btn("Перейти к голосованию",() => act("voting"),"secondary")));
+    if (room.host) screen.append(box("actions",btn("Начать голосование",() => act("voting"),"secondary")));
   } else if (phase === "voting") {
     ballot();
+    if (focusedVote) document.getElementById(focusedVote)?.focus({preventScroll:true});
   } else if (phase === "result") {
     screen.append(box("result",el("small","РАУНД " + room.round),el("h2",room.result.outcome),
       el("p",(room.spyCount === 1 ? "Шпион — " : "Шпионы — ") + room.result.spyIds.map(id => displayName(room.members.find(m => m.id === id))).join(", ") + ". Общее слово — " + room.result.word + ".")));
+    screen.append(voteResults());
     if (room.host) screen.append(box("actions",btn("Ещё один раунд",() => act("again"))));
   }
-  screen.append(roster());
+  if (phase !== "voting" && phase !== "result") screen.append(roster());
   footer();
 }
 if (tg?.initData) {

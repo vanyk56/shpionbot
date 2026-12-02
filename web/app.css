@@ -20,3 +20,13 @@ dialog{width:min(360px,90vw);padding:24px;border:1px solid var(--line);border-to
 
 .back-row{position:sticky;bottom:0;z-index:1;margin-top:20px;padding:8px 0 max(8px,env(safe-area-inset-bottom));background:var(--bg)}
 .back-row button{width:100%}.numbers{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+
+.vote-progress,.vote-tally li{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px 12px}
+.vote-progress{background:var(--panel);border-radius:10px;padding:12px 14px;margin-bottom:16px}
+.vote-progress span{color:var(--dim)}.vote-progress progress,.vote-tally meter{grid-column:1/-1;width:100%;accent-color:var(--red)}
+.vote-choices{display:grid;gap:8px}.vote-choice{display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;overflow-wrap:anywhere}
+.vote-choice[aria-pressed=true]{border-color:var(--red);background:#382723}
+.vote-mark{width:24px;height:24px;flex-shrink:0;border-radius:6px;border:1px solid var(--dim);text-align:center;line-height:22px}
+.vote-choice[aria-pressed=true] .vote-mark{background:var(--red);border-color:var(--red);color:var(--bg)}
+.vote-tally{list-style:none;padding:0;margin:0}.vote-tally li{padding:9px 0;border-bottom:1px solid var(--line)}
+.tally-name{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;overflow-wrap:anywhere}

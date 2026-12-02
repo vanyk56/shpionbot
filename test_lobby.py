@@ -140,3 +140,25 @@ class Multiplayer(unittest.IsolatedAsyncioTestCase):
             self.rooms.save(room["code"], raw)
         room = (await self.api(3, "vote", room, target="2"))["room"]
         self.assertEqual(room["result"]["spyIds"], ["2"])
+
+    async def test_ballot_revision_and_public_tally(self):
+        room = await self.populate()
+        room = (await self.api(1, "start", room))["room"]
+        room = (await self.api(1, "voting", room))["room"]
+        await self.api(1, "vote", room, targets=["2"], replace=True, status=409)
+        receipt = (await self.api(1, "vote", room, targets=["2"]))["room"]
+        self.assertEqual(receipt["myVote"], ["2"])
+        guest = (await self.api(2, "state"))["room"]
+        self.assertEqual(guest["myVote"], [])
+        self.assertEqual(guest["votes"], 1)
+        self.assertNotIn("result", guest)
+
+        revision = (await self.api(1, "vote", room, targets=["3"], replace=True))["room"]
+        self.assertEqual(revision["myVote"], ["3"])
+        self.assertEqual(revision["votes"], 1)
+        await self.api(2, "vote", room, targets=["3"])
+        await self.api(3, "vote", room, targets=["2"])
+        result = (await self.api(1, "state"))["room"]
+        self.assertEqual(result["result"]["counts"], {"1": 0, "2": 1, "3": 2})
+        self.assertNotIn("myVote", result)
+        await self.api(1, "vote", room, targets=["2"], replace=True, status=409)
