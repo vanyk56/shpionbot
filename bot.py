@@ -11,6 +11,8 @@ import httpx
 from dotenv import load_dotenv
 
 from game import Game, TOPICS, clean
+from aiohttp import web
+from lobby import Rooms, application
 
 
 class TelegramError(Exception):
@@ -28,6 +30,7 @@ class Bot:
         self.key = key
         self.model = model
         self.db = db
+        self.app_url = None
         self.jobs = {}
         self.locks = [asyncio.Lock() for _ in range(64)]
         db.execute("CREATE TABLE IF NOT EXISTS games (chat INTEGER PRIMARY KEY, data TEXT NOT NULL)")
@@ -51,6 +54,8 @@ class Bot:
     async def draw(self, chat, g, note=""):
         text, buttons = g.card()
         rows = [[{"text": label, "callback_data": f"{g.version}:{action}"} for label, action in row] for row in buttons]
+        if self.app_url and g.stage == "count":
+            rows.insert(0, [{"text": "📱 Играть с разных телефонов", "web_app": {"url": self.app_url}}])
         fields = dict(chat_id=chat, text=(note + "\n\n" if note else "") + text,
                       reply_markup={"inline_keyboard": rows})
         if g.screen:
@@ -134,7 +139,7 @@ class Bot:
         chat = msg["chat"]["id"]
         if msg["chat"]["type"] != "private":
             if msg.get("text", "").split("@")[0] == "/start":
-                await self.tg("sendMessage", chat_id=chat, text="🕵️ Открой личный чат со мной и нажми /start. Вся компания играет с одного телефона.")
+                await self.tg("sendMessage", chat_id=chat, text="🕵️ Открой личный чат со мной и нажми /start, чтобы выбрать режим игры.")
             return
         async with self.lock(chat):
             g = self.load(chat)
@@ -152,6 +157,13 @@ class Bot:
         if g and mid <= g.last_input:
             return
         cmd = text.split(maxsplit=1)[0].split("@")[0] if text else ""
+        parts = text.split(maxsplit=1)
+        invite = parts[1] if len(parts) == 2 else ""
+        if self.app_url and (cmd == "/lobby" or (cmd == "/start" and re.fullmatch(r"room_[A-Z2-9]{7}", invite))):
+            url = self.app_url + ("?room=" + invite[5:] if cmd == "/start" else "")
+            await self.tg("sendMessage", chat_id=chat, text="Every shpion · Лобби для игры с разных телефонов",
+                          reply_markup={"inline_keyboard": [[{"text": "Открыть лобби", "web_app": {"url": url}}]]})
+            return
         if cmd == "/start" or g is None:
             self.stop_job(chat)
             g = Game(last_input=mid)
@@ -261,7 +273,23 @@ async def main():
     db = sqlite3.connect(path)
     async with httpx.AsyncClient() as http:
         bot = Bot(http, token, key, os.getenv("RIVER_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash"), db)
-        await bot.poll()
+        public_url = os.getenv("PUBLIC_APP_URL", "").rstrip("/")
+        domain = os.getenv("RAILWAY_PUBLIC_DOMAIN")
+        bot.app_url = public_url or (f"https://{domain}" if domain else None)
+        if not bot.app_url:
+            await bot.poll()
+            return
+        if not bot.app_url.startswith("https://"):
+            raise SystemExit("PUBLIC_APP_URL должен начинаться с https://")
+        me = await bot.tg("getMe")
+        rooms = Rooms(db, bot.word, me["username"])
+        runner = web.AppRunner(application(rooms, token), access_log=None)
+        await runner.setup()
+        try:
+            await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "8080"))).start()
+            await bot.poll()
+        finally:
+            await runner.cleanup()
 
 
 if __name__ == "__main__":

@@ -2,5 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY game.py bot.py ./
+COPY game.py bot.py lobby.py ./
+COPY web ./web
+COPY assets ./assets
 CMD ["python", "-u", "bot.py"]
