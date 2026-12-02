@@ -144,7 +144,8 @@ class Bot:
             return
         chat = msg["chat"]["id"]
         if msg["chat"]["type"] != "private":
-            if msg.get("text", "").split("@")[0] == "/start":
+            command = (msg.get("text") or "").partition(" ")[0].partition("@")[0]
+            if command in ("/start", "/lobby"):
                 await self.tg("sendMessage", chat_id=chat, text="🕵️ Открой личный чат со мной и нажми /start, чтобы выбрать режим игры.")
             return
         async with self.lock(chat):
@@ -165,7 +166,14 @@ class Bot:
         cmd = text.split(maxsplit=1)[0].split("@")[0] if text else ""
         parts = text.split(maxsplit=1)
         invite = parts[1] if len(parts) == 2 else ""
-        if self.app_url and (cmd == "/lobby" or (cmd == "/start" and re.fullmatch(r"room_[A-Z2-9]{7}", invite))):
+        if cmd == "/lobby" or (cmd == "/start" and re.fullmatch(r"room_[A-Z2-9]{7}", invite)):
+            if not self.app_url:
+                await self.tg("sendMessage", chat_id=chat, text=(
+                    "Лобби пока недоступно: у бота не задан публичный адрес Mini App. "
+                    "Владельцу нужно подключить HTTPS-домен к сервису бота и применить изменения. "
+                    "На одном телефоне можно играть через /start."
+                ))
+                return
             url = self.app_url + ("?room=" + invite[5:] if cmd == "/start" else "")
             await self.tg("sendMessage", chat_id=chat, text="Every shpion · Лобби для игры с разных телефонов",
                           reply_markup={"inline_keyboard": [[{"text": "Открыть лобби", "web_app": {"url": url}}]]})

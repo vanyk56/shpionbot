@@ -173,6 +173,26 @@ class RoundTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(len(p.encode("utf-16-le")) <= 400 for p in pages))
         self.assertTrue(all(game.names[i] in "\n".join(pages) for i in game.spies))
 
+    async def test_lobby_without_domain_preserves_names_and_invite(self):
+        await self.say("/start")
+        await self.press("n3")
+        for command in ("/lobby", "/start room_ABC2345"):
+            await self.say(command)
+            self.assertEqual(self.game.stage, "names")
+            self.assertEqual(self.game.names, [])
+            self.assertIn("HTTPS", self.calls[-1][1]["text"])
+        self.bot.app_url = "https://example.org"
+        for command, suffix in (("/lobby", ""), ("/start room_ABC2345", "?room=ABC2345")):
+            await self.say(command)
+            row = self.calls[-1][1]["reply_markup"]["inline_keyboard"][0]
+            self.assertEqual(row[0]["web_app"]["url"], self.bot.app_url + suffix)
+
+    async def test_lobby_in_group_points_to_private_chat(self):
+        self.chat["type"] = "supergroup"
+        await self.say("/lobby")
+        self.assertIn("личный чат", self.calls[-1][1]["text"])
+        self.assertIsNone(self.game)
+
     async def test_player_limits(self):
         await self.say("/start")
         await self.say("2")
